@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Workout Logger</title>
+  <style>
+:root {
+  --bg:#f6f7f8;
+  --card:#ffffff;
+  --border:#e5e7eb;
+  --accent:#2563eb;
+  --text:#111827;
+  --muted:#6b7280;
+  --danger:#dc2626;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  padding: 28px;
+  line-height: 1.6;
+}
+
+h2 {
+  font-size: 22px;
+  font-weight: 600;
+  margin-bottom: 18px;
+  letter-spacing: 0.02em;
+}
+
+.card {
+  background: var(--card);
+  border-radius: 14px;
+  padding: 20px;
+  border: 1px solid var(--border);
+  max-width: 560px;
+}
+
+hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 20px 0;
+}
+
+select, input, textarea {
+  font-size: 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  padding: 10px 12px;
+}
+
+select:focus, input:focus, textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+textarea { resize: vertical; }
+
+button {
+  font-size: 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  cursor: pointer;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+button:hover {
+  border-color: var(--accent);
+}
+
+button.primary:hover {
+  opacity: 0.9;
+}
+
+.danger {
+  color: var(--danger);
+  border-color: var(--border);
+}
+
+.row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.set-row input {
+  width: 72px;
+  text-align: right;
+}
+
+.unit {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.prev {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  font-size: 14px;
+  color: var(--muted);
+}
+</style>
+</head>
+<body>
+
+<h2>Workout Log</h2>
+<div class="card">
+
+<!-- 種目選択 + 削除 -->
+<div class="row">
+  <select id="exerciseSelect"></select>
+  <button id="deleteExerciseBtn" class="danger">種目削除</button>
+</div>
+
+<button id="addExerciseBtn">種目を追加</button>
+<div id="addExerciseArea" style="display:none;">
+  <input id="newExerciseName" placeholder="種目名" />
+  <button id="confirmAddExercise">OK</button>
+</div>
+
+<hr />
+
+<!-- set入力 -->
+<div id="sets"></div>
+<button id="addSetBtn">setを追加</button>
+
+<!-- メモ -->
+<textarea id="memo" placeholder="メモ" rows="3" style="width:100%;"></textarea>
+
+<button id="saveBtn">保存</button>
+
+<!-- 前回記録 -->
+<div class="prev" id="previous"></div>
+</div>
+
+<script>
+/* ---------- IndexedDB ---------- */
+const dbName = 'workoutDB';
+let db;
+
+const req = indexedDB.open(dbName, 1);
+req.onupgradeneeded = e => {
+  db = e.target.result;
+  db.createObjectStore('exercises', { keyPath: 'id' });
+  db.createObjectStore('workouts', { keyPath: 'id' });
+};
+req.onsuccess = e => { db = e.target.result; init(); };
+
+/* ---------- Utils ---------- */
+const uid = () => crypto.randomUUID();
+
+/* ---------- 初期化 ---------- */
+function init() {
+  loadExercises();
+  addSetRow();
+}
+
+/* ---------- 種目 ---------- */
+function loadExercises() {
+  const tx = db.transaction('exercises');
+  const store = tx.objectStore('exercises');
+  const req = store.getAll();
+  req.onsuccess = () => {
+    const select = document.getElementById('exerciseSelect');
+    select.innerHTML = '';
+    req.result.filter(e => !e.deleted).forEach(e => {
+      const opt = document.createElement('option');
+      opt.value = e.id;
+      opt.textContent = e.name;
+      select.appendChild(opt);
+    });
+    loadPrevious();
+  };
+}
+
+/* ---------- set ---------- */
+function addSetRow() {
+  const div = document.createElement('div');
+  div.className = 'row set-row';
+  div.innerHTML = `
+    <div class="row">
+      <input type="number" step="0.1" placeholder="0" />
+      <span class="unit">kg</span>
+    </div>
+    <div class="row">
+      <input type="number" step="1" placeholder="0" />
+      <span class="unit">rep</span>
+    </div>
+    <button onclick="this.parentNode.remove()">×</button>
+  `;
+  document.getElementById('sets').appendChild(div);
+}
+
+/* ---------- 保存 ---------- */
+document.getElementById('saveBtn').onclick = () => {
+  const sets = [...document.querySelectorAll('.set-row')].map(r => ({
+    weight: Number(r.children[0].value),
+    reps: Number(r.children[1].value)
+  }));
+  if (sets.length < 1) return alert('setが必要');
+
+  const now = new Date();
+  const workout = {
+    id: uid(),
+    exerciseId: exerciseSelect.value,
+    datetime: now.toISOString(),
+    date: now.toISOString().slice(0,10),
+    sets,
+    memo: memo.value,
+    createdAt: now.getTime()
+  };
+
+  const tx = db.transaction('workouts', 'readwrite');
+  tx.objectStore('workouts').add(workout);
+  tx.oncomplete = () => {
+    document.getElementById('sets').innerHTML = '';
+    addSetRow();
+    memo.value = '';
+    loadPrevious();
+  };
+};
+
+/* ---------- 前回 ---------- */
+function loadPrevious() {
+  const id = exerciseSelect.value;
+  if (!id) return;
+
+  const tx = db.transaction('workouts');
+  const store = tx.objectStore('workouts');
+  const req = store.getAll();
+  req.onsuccess = () => {
+    const prev = req.result
+      .filter(w => w.exerciseId === id)
+      .sort((a,b)=>b.createdAt-a.createdAt)[0];
+
+    const div = document.getElementById('previous');
+    if (!prev) { div.textContent = '前回記録なし'; return; }
+
+    div.innerHTML = `<b>前回（${prev.date}）：</b><br>` +
+      prev.sets.map((s,i)=>`${i+1}) ${s.weight}kg × ${s.reps}`).join('<br>') +
+      `<br>メモ：${prev.memo}`;
+  };
+}
+
+exerciseSelect.onchange = loadPrevious;
+addSetBtn.onclick = addSetRow;
+
+/* ---------- 種目追加 ---------- */
+addExerciseBtn.onclick = () => addExerciseArea.style.display = 'block';
+confirmAddExercise.onclick = () => {
+  const name = newExerciseName.value.trim();
+  if (!name) return;
+
+  const exercise = { id: uid(), name, deleted:false, createdAt:Date.now() };
+  const tx = db.transaction('exercises','readwrite');
+  tx.objectStore('exercises').add(exercise);
+  tx.oncomplete = () => {
+    addExerciseArea.style.display='none';
+    newExerciseName.value='';
+    loadExercises();
+    setTimeout(()=>exerciseSelect.value=exercise.id,50);
+  };
+};
+
+/* ---------- 種目削除（論理削除） ---------- */
+deleteExerciseBtn.onclick = () => {
+  const id = exerciseSelect.value;
+  if (!id) return;
+  if (!confirm('この種目を削除しますか？\n※過去の記録は残ります')) return;
+
+  const tx = db.transaction('exercises','readwrite');
+  const store = tx.objectStore('exercises');
+  const req = store.get(id);
+  req.onsuccess = () => {
+    const exercise = req.result;
+    exercise.deleted = true;
+    store.put(exercise);
+  };
+  tx.oncomplete = loadExercises;
+};
+</script>
+</body>
+</html>
